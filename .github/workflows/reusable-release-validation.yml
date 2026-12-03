@@ -1,0 +1,62 @@
+name: Reusable release validation
+on:
+  workflow_call:
+    inputs:
+      release_tag:
+        description: Existing version tag
+        required: true
+        type: string
+    outputs:
+      commit_sha:
+        description: Validated release commit
+        value: ${{ jobs.release-origin.outputs.commit_sha }}
+permissions:
+  contents: read
+jobs:
+  release-origin:
+    runs-on: ubuntu-latest
+    outputs:
+      commit_sha: ${{ steps.validate.outputs.commit_sha }}
+    steps:
+      - name: Validate release tag origin
+        id: validate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          from urllib.parse import quote
+          repo, tag = os.environ["REPO"], os.environ["RELEASE_TAG"]
+          def api(path):
+              return json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/{path}"]))
+          if not re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", tag):
+              raise SystemExit("Expected an existing version tag such as v1.2.3")
+          main = api("branches/main")["commit"]["sha"]
+          obj = api("git/ref/tags/" + quote(tag, safe=""))["object"]
+          while obj["type"] == "tag":
+              obj = api("git/tags/" + obj["sha"])["object"]
+          if obj["type"] != "commit":
+              raise SystemExit("Release tag must reference a commit")
+          sha = obj["sha"]
+          # Fetch history without checking out or executing repository code.
+          import tempfile
+          with tempfile.TemporaryDirectory() as directory:
+              def git(*args):
+                  return subprocess.check_output(["git", "-C", directory, *args], text=True)
+              git("init", "--quiet")
+              git("config", "credential.helper", "")
+              git("config", "credential.helper", "!gh auth git-credential")
+              git("remote", "add", "origin", f"https://github.com/{repo}.git")
+              git("fetch", "--no-tags", "origin", "refs/heads/main:refs/remotes/origin/main")
+              fetched_main = git("rev-parse", "refs/remotes/origin/main").strip()
+              if fetched_main != main:
+                  raise SystemExit("Main changed during validation; rerun")
+              history = git("rev-list", "--first-parent", fetched_main).splitlines()
+              if sha not in history:
+                  raise SystemExit("Release tag is not on the first-parent history of main")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"commit_sha={sha}", file=out)
+          print("Validated release tag:", tag, sha)
+          PY
