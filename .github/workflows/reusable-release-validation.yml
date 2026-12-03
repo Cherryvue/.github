@@ -40,9 +40,22 @@ jobs:
           if obj["type"] != "commit":
               raise SystemExit("Release tag must reference a commit")
           sha = obj["sha"]
-          comparison = api(f"compare/{sha}...{main}")
-          if comparison["status"] not in ("ahead", "identical"):
-              raise SystemExit("Release tag is not reachable from main")
+          # Fetch history without checking out or executing repository code.
+          import tempfile
+          with tempfile.TemporaryDirectory() as directory:
+              def git(*args):
+                  return subprocess.check_output(["git", "-C", directory, *args], text=True)
+              git("init", "--quiet")
+              git("config", "credential.helper", "")
+              git("config", "credential.helper", "!gh auth git-credential")
+              git("remote", "add", "origin", f"https://github.com/{repo}.git")
+              git("fetch", "--no-tags", "origin", "refs/heads/main:refs/remotes/origin/main")
+              fetched_main = git("rev-parse", "refs/remotes/origin/main").strip()
+              if fetched_main != main:
+                  raise SystemExit("Main changed during validation; rerun")
+              history = git("rev-list", "--first-parent", fetched_main).splitlines()
+              if sha not in history:
+                  raise SystemExit("Release tag is not on the first-parent history of main")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               print(f"commit_sha={sha}", file=out)
           print("Validated release tag:", tag, sha)
