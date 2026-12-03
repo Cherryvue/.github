@@ -1,0 +1,64 @@
+name: Reusable PR history
+on:
+  workflow_call:
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  pr-history:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Synchronize and validate PR metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          repo, number = os.environ["REPO"], os.environ["PR"]
+          def api(path, payload=None):
+              args = ["gh", "api", path]
+              if payload is not None:
+                  args += ["--method", "PATCH", "--input", "-"]
+              return json.loads(subprocess.check_output(args, input=json.dumps(payload).encode() if payload is not None else None))
+          path = f"repos/{repo}/pulls/{number}"
+          pr = api(path)
+          branch = pr["head"]["ref"]
+          match = re.fullmatch(r"(feat|fix|refactor|perf|test|docs|chore|ci|build|style|security|revert)/([a-z0-9]+(?:-[a-z0-9]+)*)", branch)
+          if not match:
+              raise SystemExit("Invalid branch name")
+          title = match[1] + ": " + match[2].replace("-", " ")
+          if pr["commits"] > 250:
+              raise SystemExit("Split the PR: GitHub's PR commits endpoint is limited to 250 commits")
+          pages = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp", path + "/commits?per_page=100"]))
+          commits = [c for page in pages for c in page]
+          if len(commits) != pr["commits"] or not commits or commits[-1]["sha"] != pr["head"]["sha"]:
+              raise SystemExit("PR head changed or commit list is incomplete; rerun")
+          body = pr["body"] or ""
+          start, end = "<!-- history:start -->", "<!-- history:end -->"
+          lines = [start, "", f"Source-Branch: `{branch}`", f"Pull-Request: #{number}", ""]
+          for c in commits:
+              message = c["commit"]["message"]
+              safe = message.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("@", "@\u200b").replace("`", "&#96;")
+              lines += [f"- `{c['sha']}`", *["    " + line for line in safe.splitlines()], ""]
+          lines.append(end)
+          history = "\n".join(lines)
+          if body.count(start) == body.count(end) == 1 and body.index(start) < body.index(end):
+              body = body[:body.index(start)] + history + body[body.index(end)+len(end):]
+          elif start not in body and end not in body:
+              body = body.rstrip() + "\n\n## Included Commits\n\n" + history
+          else:
+              raise SystemExit("Invalid history markers")
+          latest = api(path)
+          if latest["head"]["sha"] != pr["head"]["sha"] or latest["body"] != pr["body"] or latest["title"] != pr["title"]:
+              raise SystemExit("PR changed concurrently; rerun")
+          if title != pr["title"] or body != pr["body"]:
+              api(path, {"title": title, "body": body})
+          manual = re.sub(r"<!--.*?-->", "", body.split(start)[0], flags=re.S)
+          sections = ["Summary", "Changes", "Database Changes", "API and Event Contracts", "Testing", "Breaking Changes"]
+          for section in sections:
+              found = re.search(r"^## " + re.escape(section) + r"\s*\n(.*?)(?=^## |\Z)", manual, re.M | re.S)
+              if not found or not found[1].strip():
+                  raise SystemExit("Missing required section: " + section)
+          PY
