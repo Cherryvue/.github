@@ -1,6 +1,6 @@
 # Contribution standard
 
-Use short-lived branches from the repository's integration branch. New repositories should use main. Do not rewrite existing integration branch history.
+Use short-lived branches from development (or the existing develop/dev integration branch during migration). Repositories using a single trunk may target main. Do not rewrite existing integration branch history.
 
 Branch names: type/lowercase-kebab-case. Supported types: feat, fix, refactor, perf, test, docs, chore, ci, build, style, security, revert.
 
@@ -12,7 +12,7 @@ Use squash merging only. Do not merge until required checks and reviews pass. Do
 
 ## Administrator rollout
 
-Configure repository merge settings: allow squash only, use PR title and PR body, delete head branches after merge. Preserve existing base branches and CI protections. Enable organization rulesets where supported by the plan, targeting integration branches with required PRs, linear history, blocked force pushes and deletion, required existing CI checks and PR history validation. Choose review counts appropriate to each team.
+Configure repository merge settings: allow squash only, use PR title and PR body, delete head branches after merge. Preserve existing base branches and CI protections. Enable organization rulesets where supported by the plan, targeting main, development, develop and dev with required PRs, linear history, blocked force pushes and deletion, required existing CI checks and PR history validation. Choose review counts appropriate to each team.
 
 Install the following caller in each repository at .github/workflows/pr-history.yml (pin the reusable workflow to a reviewed commit SHA after merging this proposal):
 
@@ -35,3 +35,17 @@ jobs:
 The target-context workflow uses API data only; never check out or execute PR code in this privileged workflow. Review organization Actions policy and fork PR behavior. Changes to PR metadata made by GITHUB_TOKEN do not trigger another workflow run. Test the caller and required check behavior on a pilot PR before enabling enforcement: pull_request_target checks may attach to the base SHA, so use a separate read-only pull_request check on the PR head for required enforcement. Do not mark the metadata workflow itself required until verified.
 
 For exact squash subjects without GitHub's automatic PR suffix, use a reviewed explicit merge command with the current head SHA and validated PR title/body; do not enable unattended merging by default.
+
+## Protected branches and release policy
+
+Protect main in every repository, irrespective of its default branch. Apply the same PR-only, squash-only, linear-history, no-force-push and no-deletion requirements to development and existing develop/dev branches. Do not grant routine administrator bypasses. Keep existing CI and review requirements. Do not rename or create integration branches automatically.
+
+Feature and fix branches normally merge into development. Promote reviewed changes to main through a pull request. For promotion use a short-lived branch with a compliant name (for example chore/promote-development), containing the intended development changes. After squash promotion, reconcile development with main through a reviewed PR before further promotion; squash does not preserve ancestry and long-lived branches can otherwise accumulate repeated diffs.
+
+Releases and version tags must reference commits reachable from main only. Development builds are not GitHub Releases. A release must fail if main does not exist or the selected commit is not reachable from main. Previously released commits remain eligible for maintenance of release metadata.
+
+Use a protected version-tag ruleset (v*): restrict creation to a dedicated trusted release identity, restrict updates and deletion, and do not allow routine bypasses. The release identity must run origin validation before creating tags or publishing releases. GitHub Releases are tag-based, not branch-based; target_commitish alone does not establish provenance for existing tags. Restrict write access and release credentials to trusted publishers as appropriate. A validation workflow alone cannot prevent manual publication by users with sufficient repository permissions.
+
+Call .github/workflows/reusable-release-validation.yml from the release pipeline before publication, passing the existing version tag or full commit SHA as release_ref. Create new tags only from the validated immutable SHA. Revalidate existing tags before publishing and never move version tags. Pin the reusable workflow to its reviewed commit SHA.
+
+Do not use a post-publication release event as the primary guard: it cannot prevent publication. Audit existing release workflows and publishing credentials before activation.
