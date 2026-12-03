@@ -1,0 +1,44 @@
+name: Reusable release validation
+on:
+  workflow_call:
+    inputs:
+      release_ref:
+        description: Existing version tag or full commit SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  release-origin:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate release origin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RELEASE_REF: ${{ inputs.release_ref }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+          from urllib.parse import quote
+          repo, ref = os.environ["REPO"], os.environ["RELEASE_REF"]
+          def api(path):
+              return json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/{path}"]))
+          if not re.fullmatch(r"(?:v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?|[0-9a-f]{40})", ref):
+              raise SystemExit("Expected a version tag or full commit SHA")
+          main = api("branches/main")["commit"]["sha"]
+          if not re.fullmatch(r"[0-9a-f]{40}", ref):
+              obj = api("git/ref/tags/" + quote(ref, safe=""))["object"]
+              while obj["type"] == "tag":
+                  obj = api("git/tags/" + obj["sha"])["object"]
+              if obj["type"] != "commit":
+                  raise SystemExit("Release tag must reference a commit")
+              sha = obj["sha"]
+          else:
+              sha = ref
+          # With protected linear main, its ancestors are eligible release commits.
+          comparison = api(f"compare/{sha}...{main}")
+          if comparison["status"] not in ("ahead", "identical"):
+              raise SystemExit("Release commit is not reachable from main")
+          print("Validated release commit:", sha)
+          PY
