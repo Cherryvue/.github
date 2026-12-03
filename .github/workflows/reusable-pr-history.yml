@@ -24,6 +24,9 @@ jobs:
               return json.loads(subprocess.check_output(args, input=json.dumps(payload).encode() if payload is not None else None))
           path = f"repos/{repo}/pulls/{number}"
           pr = api(path)
+          if pr["base"]["ref"] not in ("main", "development", "develop", "dev"):
+              print("PR does not target a governed branch")
+              raise SystemExit(0)
           branch = pr["head"]["ref"]
           match = re.fullmatch(r"(feat|fix|refactor|perf|test|docs|chore|ci|build|style|security|revert)/([a-z0-9]+(?:-[a-z0-9]+)*)", branch)
           if not match:
