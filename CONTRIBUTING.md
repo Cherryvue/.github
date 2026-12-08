@@ -14,6 +14,8 @@ Use squash merging only for PRs targeting development/develop/dev. Use regular m
 
 Configure repository merge settings: enable squash and merge commits, disable rebase, use PR title and PR body for squash commits. Delete only eligible working branches after merge. Preserve existing base branches and CI protections. Configure separate branch rulesets: main requires PRs and merge commits only, without linear history; development/develop/dev require PRs, squash only and linear history. Both rulesets block force pushes and deletion, require existing CI checks and applicable PR validation. Choose review counts appropriate to each team.
 
+Automatic head branch deletion is enforced for the whole organization by `.github/workflows/repository-settings.yml`, which runs daily and on demand and sets `delete_branch_on_merge` on every non-archived repository. GitHub offers no organization-level ruleset or default for that setting, so a new repository is only covered once this workflow runs. It needs an `ORG_REPO_ADMIN_TOKEN` secret with repository administration write access across the organization and fails loudly when the secret is missing or a repository cannot be updated. Run it with `dry_run` to report drift without changing anything. GitHub never deletes a protected or default branch this way, so an integration branch used as a pull request head is safe.
+
 Install the following caller in each repository at .github/workflows/pr-history.yml (pin the reusable workflow to a reviewed commit SHA after merging this proposal):
 
 ```yaml
