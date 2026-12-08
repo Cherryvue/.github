@@ -1,0 +1,98 @@
+name: Repository settings
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Report repositories that need the setting without changing them
+        type: boolean
+        default: false
+permissions: {}
+concurrency:
+  group: repository-settings
+  cancel-in-progress: false
+jobs:
+  enforce:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce automatic head branch deletion on merge
+        env:
+          GH_TOKEN: ${{ secrets.ORG_REPO_ADMIN_TOKEN }}
+          ORG: ${{ github.repository_owner }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess
+
+          token = os.environ.get("GH_TOKEN", "")
+          if not token:
+              raise SystemExit("ORG_REPO_ADMIN_TOKEN is not configured for this repository")
+          org = os.environ["ORG"]
+          dry_run = os.environ.get("DRY_RUN", "") == "true"
+
+          def api(path, method=None):
+              args = ["gh", "api", path]
+              if method is not None:
+                  args += ["--method", method, "--field", "delete_branch_on_merge=true"]
+              return json.loads(subprocess.check_output(args))
+
+          pages = json.loads(
+              subprocess.check_output(
+                  ["gh", "api", "--paginate", "--slurp", f"orgs/{org}/repos?per_page=100&type=all"]
+              )
+          )
+          listed = [repo for page in pages for repo in page]
+          if not listed:
+              raise SystemExit(f"No repositories returned for {org}; check the token scope")
+
+          archived = sorted(repo["name"] for repo in listed if repo["archived"])
+          targets = sorted(repo["name"] for repo in listed if not repo["archived"])
+          compliant, changed, failed = [], [], []
+
+          for name in targets:
+              path = f"repos/{org}/{name}"
+              try:
+                  if api(path)["delete_branch_on_merge"]:
+                      compliant.append(name)
+                      continue
+                  if dry_run:
+                      changed.append(name)
+                      continue
+                  if api(path, "PATCH")["delete_branch_on_merge"]:
+                      changed.append(name)
+                  else:
+                      failed.append(f"{name}: setting did not persist")
+              except subprocess.CalledProcessError as error:
+                  failed.append(f"{name}: {error}")
+
+          verb = "need the setting" if dry_run else "updated"
+          summary = [
+              "## Automatic head branch deletion",
+              "",
+              f"- Organization: `{org}`",
+              f"- Mode: {'dry run' if dry_run else 'enforce'}",
+              f"- Already compliant: {len(compliant)}",
+              f"- Repositories {verb}: {len(changed)}",
+              f"- Archived and skipped: {len(archived)}",
+              f"- Failed: {len(failed)}",
+          ]
+          for title, names in (
+              (f"Repositories {verb}", changed),
+              ("Failures", failed),
+              ("Archived and skipped", archived),
+          ):
+              if names:
+                  summary += ["", f"### {title}", ""] + [f"- `{name}`" for name in names]
+          report = "\n".join(summary) + "\n"
+          print(report)
+          step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if step_summary:
+              with open(step_summary, "a", encoding="utf-8") as handle:
+                  handle.write(report)
+
+          if failed:
+              raise SystemExit(f"{len(failed)} repository/repositories could not be updated")
+          if dry_run and changed:
+              raise SystemExit(f"{len(changed)} repository/repositories are missing the setting")
+          PY
